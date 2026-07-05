@@ -1,0 +1,329 @@
+{
+  "name": "AI Phone Receptionist (Fixed)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "voice-call",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Twilio Voice Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [-1600, 400],
+      "webhookId": "voice-call-trigger",
+      "id": "n1-webhook-trigger"
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "baseUrl",
+              "value": "https://YOUR-NGROK-URL.ngrok-free.app"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [-1400, 400],
+      "id": "n2-config"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || {};\nconst query = $input.first().json.query || {};\n\nreturn [{\n  json: {\n    callSid: body.CallSid || '',\n    from: body.From || '',\n    to: body.To || '',\n    speechResult: body.SpeechResult || '',\n    priorIntent: query.priorIntent || '',\n    priorService: query.service || '',\n    priorDate: query.date || '',\n    priorTime: query.time || '',\n    priorName: query.name || ''\n  }\n}];"
+      },
+      "name": "Parse Twilio Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1200, 400],
+      "id": "n3-parse-payload"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.speechResult }}",
+              "operation": "isEmpty"
+            }
+          ]
+        }
+      },
+      "name": "Has Speech Result?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [-1000, 400],
+      "id": "n4-has-speech"
+    },
+    {
+      "parameters": {
+        "jsCode": "const twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Gather input=\"speech\" action=\"${$('Config').first().json.baseUrl}/webhook/voice-call\" method=\"POST\" speechTimeout=\"auto\" language=\"en-US\">\n    <Say voice=\"Polly.Joanna\">Thanks for calling Sparkle Nails. You can book an appointment, cancel one, or ask about our hours. How can I help?</Say>\n  </Gather>\n  <Say>We did not catch that. Goodbye.</Say>\n</Response>`;\n\nreturn [{ json: { twiml } }];"
+      },
+      "name": "Build Greeting TwiML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-800, 550],
+      "id": "n5-greeting"
+    },
+    {
+      "parameters": {
+        "jsCode": "const speech = $json.speechResult;\nconst priorIntent = $json.priorIntent || 'none';\nconst priorService = $json.priorService || 'none';\nconst priorDate = $json.priorDate || 'none';\nconst priorTime = $json.priorTime || 'none';\nconst priorName = $json.priorName || 'none';\n\nconst systemPrompt = `You are an intent and entity extraction engine for a nail salon phone receptionist.\nAlways respond with ONLY a raw JSON object - no markdown formatting, no code fences, no explanation.\n\nSchema:\n{\n  \"intent\": \"BOOK_APPOINTMENT\" | \"CANCEL_APPOINTMENT\" | \"ASK_QUESTION\" | \"UNKNOWN\",\n  \"entities\": {\n    \"service\": string or null,\n    \"date\": string or null,\n    \"time\": string or null,\n    \"name\": string or null\n  }\n}\n\nIf a prior intent is provided and is not \"none\", the caller is continuing that same conversation (for example, providing a missing date or time). Keep that same intent and merge in any new details mentioned - do not discard the prior entities.`;\n\nconst userPrompt = `Prior intent: ${priorIntent}\nPrior entities: service=${priorService}, date=${priorDate}, time=${priorTime}, name=${priorName}\nCaller just said: \"${speech}\"`;\n\nreturn [{\n  json: {\n    ...$json,\n    openaiBody: {\n      model: 'gpt-4o-mini',\n      temperature: 0,\n      messages: [\n        { role: 'system', content: systemPrompt },\n        { role: 'user', content: userPrompt }\n      ]\n    }\n  }\n}];"
+      },
+      "name": "Build OpenAI Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-800, 300],
+      "id": "n6-build-openai-req"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.openaiBody }}",
+        "options": {}
+      },
+      "name": "OpenAI Intent Recognition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [-600, 300],
+      "id": "n7-openai-call"
+    },
+    {
+      "parameters": {
+        "jsCode": "let raw = $json.choices?.[0]?.message?.content || '{}';\nraw = raw.trim().replace(/^```json/i, '').replace(/^```/, '').replace(/```$/, '').trim();\n\nlet parsed;\ntry {\n  parsed = JSON.parse(raw);\n} catch (e) {\n  parsed = { intent: 'UNKNOWN', entities: {} };\n}\n\nconst entities = parsed.entities || {};\nconst prior = $('Parse Twilio Payload').first().json;\n\nreturn [{\n  json: {\n    callSid: prior.callSid,\n    from: prior.from,\n    speechResult: prior.speechResult,\n    intent: parsed.intent || 'UNKNOWN',\n    service: entities.service || prior.priorService || null,\n    date: entities.date || prior.priorDate || null,\n    time: entities.time || prior.priorTime || null,\n    name: entities.name || prior.priorName || null\n  }\n}];"
+      },
+      "name": "Parse AI JSON Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, 300],
+      "id": "n8-parse-ai-json"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.intent }}",
+              "value2": "BOOK_APPOINTMENT",
+              "operation": "equal"
+            }
+          ]
+        }
+      },
+      "name": "Is Intent BOOK_APPOINTMENT?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [-200, 300],
+      "id": "n9-is-book"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.date }}",
+              "operation": "isEmpty"
+            },
+            {
+              "value1": "={{ $json.time }}",
+              "operation": "isEmpty"
+            }
+          ]
+        },
+        "combineOperation": "any"
+      },
+      "name": "Missing Date or Time?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [0, 150],
+      "id": "n10-missing-datetime"
+    },
+    {
+      "parameters": {
+        "jsCode": "const actionUrl = `${$('Config').first().json.baseUrl}/webhook/voice-call?priorIntent=BOOK_APPOINTMENT&service=${encodeURIComponent($json.service || '')}&date=${encodeURIComponent($json.date || '')}&time=${encodeURIComponent($json.time || '')}&name=${encodeURIComponent($json.name || '')}`;\n\nconst missing = [];\nif (!$json.date) missing.push('date');\nif (!$json.time) missing.push('time');\n\nconst twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Gather input=\"speech\" action=\"${actionUrl}\" method=\"POST\" speechTimeout=\"auto\" language=\"en-US\">\n    <Say voice=\"Polly.Joanna\">What ${missing.join(' and ')} would you like to come in?</Say>\n  </Gather>\n  <Say>Sorry, we did not catch that. Please call back to finish booking. Goodbye.</Say>\n</Response>`;\n\nreturn [{ json: { twiml } }];"
+      },
+      "name": "Build Ask For DateTime TwiML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 60],
+      "id": "n11-ask-datetime"
+    },
+    {
+      "parameters": {
+        "jsCode": "const dateStr = ($json.date || '').toLowerCase().trim();\nconst timeStr = ($json.time || '').toLowerCase().trim();\n\n// NOTE: This is a simplified heuristic parser good enough for a demo.\n// For production, swap in a proper natural-language date library.\nfunction parseRelativeDate(str) {\n  const now = new Date();\n  const days = ['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];\n  if (str.includes('today')) return now;\n  if (str.includes('tomorrow')) {\n    const d = new Date(now); d.setDate(d.getDate() + 1); return d;\n  }\n  for (let i = 0; i < days.length; i++) {\n    if (str.includes(days[i])) {\n      const d = new Date(now);\n      const diff = (i + 7 - d.getDay()) % 7 || 7;\n      d.setDate(d.getDate() + diff);\n      return d;\n    }\n  }\n  const parsed = new Date(str);\n  if (!isNaN(parsed.getTime())) return parsed;\n  return null;\n}\n\nfunction parseTime(str) {\n  const match = str.match(/(\\d{1,2})(:(\\d{2}))?\\s*(am|pm)?/i);\n  if (!match) return { hour: 12, minute: 0 };\n  let hour = parseInt(match[1], 10);\n  const minute = match[3] ? parseInt(match[3], 10) : 0;\n  const meridian = match[4] ? match[4].toLowerCase() : null;\n  if (meridian === 'pm' && hour < 12) hour += 12;\n  if (meridian === 'am' && hour === 12) hour = 0;\n  if (!meridian && hour < 8) hour += 12;\n  return { hour, minute };\n}\n\nconst baseDate = parseRelativeDate(dateStr) || new Date();\nconst { hour, minute } = parseTime(timeStr);\nbaseDate.setHours(hour, minute, 0, 0);\n\nconst startISO = baseDate.toISOString();\nconst endDate = new Date(baseDate.getTime() + 60 * 60 * 1000);\nconst endISO = endDate.toISOString();\n\nreturn [{\n  json: {\n    ...$json,\n    startISO,\n    endISO\n  }\n}];"
+      },
+      "name": "Parse Natural Date",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 250],
+      "id": "n12-parse-date"
+    },
+    {
+      "parameters": {
+        "calendar": "primary",
+        "start": "={{ $json.startISO }}",
+        "end": "={{ $json.endISO }}",
+        "additionalFields": {
+          "summary": "={{ 'Nail Salon: ' + ($json.service || 'Appointment') + ' - ' + ($json.name || $json.from) }}"
+        }
+      },
+      "name": "Create Google Calendar Event",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1,
+      "position": [400, 250],
+      "id": "n13-gcal"
+    },
+    {
+      "parameters": {
+        "jsCode": "const service = $json.service || 'your appointment';\nconst date = $json.date || '';\nconst time = $json.time || '';\n\nconst twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Say voice=\"Polly.Joanna\">You are all set for ${service} on ${date} at ${time}. We look forward to seeing you. Goodbye!</Say>\n  <Hangup/>\n</Response>`;\n\nreturn [{ json: { twiml } }];"
+      },
+      "name": "Build Confirmation TwiML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [600, 250],
+      "id": "n14-confirmation"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.intent }}",
+              "value2": "CANCEL_APPOINTMENT",
+              "operation": "equal"
+            }
+          ]
+        }
+      },
+      "name": "Is Intent CANCEL_APPOINTMENT?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [0, 450],
+      "id": "n15-is-cancel"
+    },
+    {
+      "parameters": {
+        "jsCode": "const name = $json.name || 'your appointment';\nconst twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Say voice=\"Polly.Joanna\">Okay, we have noted your request to cancel ${name}. Our front desk will confirm the cancellation shortly. Goodbye!</Say>\n  <Hangup/>\n</Response>`;\nreturn [{ json: { twiml } }];"
+      },
+      "name": "Build Cancel Response TwiML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 400],
+      "id": "n16-cancel-response"
+    },
+    {
+      "parameters": {
+        "jsCode": "const intent = $json.intent;\nlet message;\nif (intent === 'ASK_QUESTION') {\n  message = \"We are open Tuesday through Saturday, 10 AM to 7 PM, and closed Sundays and Mondays. Is there anything else I can help with?\";\n} else {\n  message = \"Sorry, I did not quite catch that. You can say things like book an appointment, cancel an appointment, or ask about our hours.\";\n}\n\nconst twiml = `<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response>\n  <Gather input=\"speech\" action=\"${$('Config').first().json.baseUrl}/webhook/voice-call\" method=\"POST\" speechTimeout=\"auto\" language=\"en-US\">\n    <Say voice=\"Polly.Joanna\">${message}</Say>\n  </Gather>\n  <Say>Goodbye.</Say>\n</Response>`;\n\nreturn [{ json: { twiml } }];"
+      },
+      "name": "Build Answer/Fallback TwiML",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 550],
+      "id": "n17-fallback"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "={{ $json.twiml }}",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "name": "Respond to Twilio (TwiML)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [800, 400],
+      "id": "n18-respond"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Twilio Voice Webhook": {
+      "main": [[{ "node": "Config", "type": "main", "index": 0 }]]
+    },
+    "Config": {
+      "main": [[{ "node": "Parse Twilio Payload", "type": "main", "index": 0 }]]
+    },
+    "Parse Twilio Payload": {
+      "main": [[{ "node": "Has Speech Result?", "type": "main", "index": 0 }]]
+    },
+    "Has Speech Result?": {
+      "main": [
+        [{ "node": "Build Greeting TwiML", "type": "main", "index": 0 }],
+        [{ "node": "Build OpenAI Request", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Greeting TwiML": {
+      "main": [[{ "node": "Respond to Twilio (TwiML)", "type": "main", "index": 0 }]]
+    },
+    "Build OpenAI Request": {
+      "main": [[{ "node": "OpenAI Intent Recognition", "type": "main", "index": 0 }]]
+    },
+    "OpenAI Intent Recognition": {
+      "main": [[{ "node": "Parse AI JSON Response", "type": "main", "index": 0 }]]
+    },
+    "Parse AI JSON Response": {
+      "main": [[{ "node": "Is Intent BOOK_APPOINTMENT?", "type": "main", "index": 0 }]]
+    },
+    "Is Intent BOOK_APPOINTMENT?": {
+      "main": [
+        [{ "node": "Missing Date or Time?", "type": "main", "index": 0 }],
+        [{ "node": "Is Intent CANCEL_APPOINTMENT?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Missing Date or Time?": {
+      "main": [
+        [{ "node": "Build Ask For DateTime TwiML", "type": "main", "index": 0 }],
+        [{ "node": "Parse Natural Date", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Ask For DateTime TwiML": {
+      "main": [[{ "node": "Respond to Twilio (TwiML)", "type": "main", "index": 0 }]]
+    },
+    "Parse Natural Date": {
+      "main": [[{ "node": "Create Google Calendar Event", "type": "main", "index": 0 }]]
+    },
+    "Create Google Calendar Event": {
+      "main": [[{ "node": "Build Confirmation TwiML", "type": "main", "index": 0 }]]
+    },
+    "Build Confirmation TwiML": {
+      "main": [[{ "node": "Respond to Twilio (TwiML)", "type": "main", "index": 0 }]]
+    },
+    "Is Intent CANCEL_APPOINTMENT?": {
+      "main": [
+        [{ "node": "Build Cancel Response TwiML", "type": "main", "index": 0 }],
+        [{ "node": "Build Answer/Fallback TwiML", "type": "main", "index": 0 }]
+      ]
+    },
+    "Build Cancel Response TwiML": {
+      "main": [[{ "node": "Respond to Twilio (TwiML)", "type": "main", "index": 0 }]]
+    },
+    "Build Answer/Fallback TwiML": {
+      "main": [[{ "node": "Respond to Twilio (TwiML)", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
